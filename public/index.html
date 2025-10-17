@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat Grupal Profesional</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+    <div id="app-container">
+        
+        <header>
+            <h1>💬 Chat Grupal Profesional</h1>
+        </header>
+
+        <div id="login-section" style="display: none; flex-grow: 1; justify-content: center; align-items: center;">
+            <div style="text-align: center;">
+                <h2>👋 Bienvenido</h2>
+                <p id="current-user-info" style="margin-bottom: 20px;"></p>
+                <div id="login-form">
+                    <input id="username-input" type="text" placeholder="Escribe tu nombre de usuario" maxlength="15">
+                    <button id="register-btn">Entrar al Chat</button>
+                </div>
+            </div>
+        </div>
+
+        <div id="chat-interface" style="display:none; flex-grow: 1; display: flex; flex-direction: column;">
+            
+            <div id="chat-window">
+                </div>
+
+            <div id="input-controls">
+                <input type="file" id="image-upload" accept="image/*" style="display: none;">
+                
+                <button id="upload-btn" title="Subir Imagen">🖼️</button>
+                
+                <input id="message-input" type="text" placeholder="Escribe un mensaje...">
+                
+                <button id="send-btn">Enviar</button>
+            </div>
+        </div>
+        
+    </div>
+
+    <script>
+        // Conexión a Socket.io
+        const socket = io();
+        
+        // --- Referencias del DOM ---
+        const chatWindow = document.getElementById('chat-window');
+        const messageInput = document.getElementById('message-input');
+        const sendBtn = document.getElementById('send-btn');
+        const usernameInput = document.getElementById('username-input');
+        const registerBtn = document.getElementById('register-btn');
+        const loginSection = document.getElementById('login-section');
+        const chatInterface = document.getElementById('chat-interface');
+        const currentUserInfo = document.getElementById('current-user-info');
+        const uploadBtn = document.getElementById('upload-btn');
+        const imageUpload = document.getElementById('image-upload');
+
+        let currentUsername = null;
+
+        // --- Lógica del Chat ---
+
+        function formatTimestamp(isoString) {
+            const date = new Date(isoString);
+            return date.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+        }
+
+        // Función para mostrar cualquier tipo de mensaje
+        function displayMessage(msgObj) {
+            const li = document.createElement('div');
+            li.classList.add('message');
+            li.classList.add(msgObj.user === currentUsername ? 'my-message' : 'other-message');
+
+            const timestamp = formatTimestamp(msgObj.date);
+            let contentHTML = `<span class="user">${msgObj.user}</span>`;
+
+            if (msgObj.type === 'text') {
+                contentHTML += `<span>${msgObj.message}</span>`;
+            } else if (msgObj.type === 'image') {
+                contentHTML += `<img src="${msgObj.url}" alt="Imagen subida por ${msgObj.user}" onclick="window.open(this.src)">`;
+            }
+
+            contentHTML += `<span class="timestamp">${timestamp}</span>`;
+            li.innerHTML = contentHTML;
+
+            chatWindow.appendChild(li);
+            // Scroll automático al final
+            chatWindow.scrollTop = chatWindow.scrollHeight;
+        }
+
+        // Carga de mensajes al inicio
+        async function loadMessages() {
+            chatWindow.innerHTML = ''; // Limpiar antes de cargar
+            const res = await fetch('/api/messages');
+            const messages = await res.json();
+            messages.forEach(displayMessage);
+        }
+
+        // --- Lógica de Sesión/Registro ---
+
+        async function checkUserSession() {
+            const res = await fetch('/api/user');
+            const data = await res.json();
+            
+            if (data.username) {
+                // Usuario logueado
+                currentUsername = data.username;
+                loginSection.style.display = 'none';
+                chatInterface.style.display = 'flex';
+                currentUserInfo.textContent = `Estás logueado como: ${currentUsername}`;
+                loadMessages();
+            } else {
+                // Mostrar formulario de login
+                loginSection.style.display = 'flex';
+                chatInterface.style.display = 'none';
+                currentUserInfo.textContent = '';
+            }
+        }
+        
+        // --- Event Listeners ---
+        
+        // 1. Registro de Usuario
+        registerBtn.onclick = async () => {
+            const username = usernameInput.value.trim();
+            if (!username) return alert("El usuario no puede estar vacío.");
+
+            const res = await fetch('/api/register', {
+                method: 'POST',
+                headers: {'content-type':'application/json'},
+                body: JSON.stringify({ username })
+            });
+
+            const data = await res.json();
+            if (data.success) {
+                checkUserSession(); // Refresca y carga el chat
+            } else {
+                alert("Error: " + data.error);
+            }
+        };
+
+        // 2. Enviar Mensaje de Texto
+        sendBtn.onclick = () => {
+            const message = messageInput.value.trim();
+            if (message && currentUsername) {
+                // Envía el mensaje al servidor a través de WebSocket
+                socket.emit('chat message', message);
+                messageInput.value = ''; // Limpiar el input
+            }
+        };
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendBtn.click();
+        });
+
+        // 3. Subir Imagen
+        uploadBtn.onclick = () => imageUpload.click(); // Simular clic en el input file
+        
+        imageUpload.onchange = async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            // Mostrar un mensaje de carga (opcional)
+            // alert('Subiendo imagen...');
+
+            const formData = new FormData();
+            formData.append('image', file);
+
+            const res = await fetch('/api/upload', {
+                method: 'POST',
+                body: formData
+            });
+
+            const data = await res.json();
+            if (!data.success) {
+                alert('Error al subir la imagen: ' + (data.error || 'Desconocido'));
+            }
+            e.target.value = null; // Limpiar el input file
+        };
+
+        // --- Eventos de Socket.io ---
+
+        // Recibe un mensaje (texto o imagen) en tiempo real
+        socket.on('new message', (msg) => {
+            displayMessage(msg); 
+        });
+
+        // Inicio de la aplicación
+        checkUserSession();
+    </script>
+</body>
+</html>
